@@ -1,0 +1,13 @@
+
+fastapi[standard]
+sqlalchemy>=2.0,<3.0
+psycopg[binary]
+alembic
+pydantic-settings
+python-dotenv
+PyJWT[crypto]
+pwdlib[argon2]
+httpx
+pytest
+pytest-asyncio
+email-validator
