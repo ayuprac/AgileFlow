@@ -1,0 +1,55 @@
+
+name: AgileFlow CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-sprint-service:
+    name: Test Sprint Service
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/sprint-service/requirements.txt
+
+      - name: Run Sprint Service tests
+        working-directory: services/sprint-service
+        run: pytest tests/ -v
+
+  test-task-service:
+    name: Test Task Service
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/task-service/requirements.txt
+
+      - name: Run Task Service tests
+        working-directory: services/task-service
+        run: pytest tests/ -v
