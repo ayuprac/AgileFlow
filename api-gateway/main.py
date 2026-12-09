@@ -1,27 +1,60 @@
+
+import logging
+
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
-
-import config
-
-app = FastAPI(
-    title="AgileFlow API Gateway",
-    openapi_url=None             
-)
-
+from fastapi.responses import JSONResponse, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 
+import config
+from logging_config import setup_logging
 
-# ---------- SERVICE ROUTING ----------
+
+# Configure logging for the API Gateway.
+setup_logging("api-gateway")
+logger = logging.getLogger(__name__)
+
+
+# Create the FastAPI application.
+# Automatic OpenAPI generation is disabled because
+# we combine the OpenAPI schemas from all microservices.
+app = FastAPI(
+    title="AgileFlow API Gateway",
+    openapi_url=None
+)
+
+
+# Handle unexpected exceptions within the Gateway.
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.exception(
+        "Unhandled gateway exception: %s %s",
+        request.method,
+        request.url.path
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"}
+    )
+
+
+# --------------------------------------------------
+# SERVICE ROUTING
+# --------------------------------------------------
 
 def get_service_url(path: str):
+    """
+    Identify the destination microservice based on the API path.
+    """
+
     if path.startswith("/auth") or path.startswith("/users"):
         return config.AUTH_SERVICE_URL
 
-    if path.startswith("/sprints") or "/sprints" in path:
+    if path.startswith("/sprints"):
         return config.SPRINT_SERVICE_URL
 
-    if path.startswith("/tasks") or "/tasks" in path:
+    if path.startswith("/tasks"):
         return config.TASK_SERVICE_URL
 
     if path.startswith("/projects"):
@@ -30,52 +63,83 @@ def get_service_url(path: str):
     return None
 
 
-# ---------- GATEWAY ROUTE ----------
+# --------------------------------------------------
+# GATEWAY BASIC ENDPOINTS
+# --------------------------------------------------
 
 @app.get("/")
 def root():
-    return {"message": "AgileFlow API Gateway is running"}
+    return {
+        "message": "AgileFlow API Gateway is running"
+    }
 
 
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    # This checks the Gateway process itself.
+    # It does not check the availability of downstream services.
+    return {
+        "status": "healthy"
+    }
+
+
+# --------------------------------------------------
+# UNIFIED SWAGGER DOCUMENTATION
+# --------------------------------------------------
 
 @app.get("/openapi.json", include_in_schema=False)
 def unified_openapi():
-    print("CUSTOM OPENAPI ENDPOINT CALLECD ")
+    logger.info("Unified OpenAPI endpoint called")
+
     schema = build_unified_openapi()
-    print("TOTAL PATHS:",len(schema["paths"]))
+
+    logger.info("Unified OpenAPI contains %d paths", len(schema["paths"]))
+
     return schema
 
-# swagger all at once 
+
 @app.get("/docs", include_in_schema=False)
 def custom_docs():
+    # Display the combined Swagger UI for all microservices.
     return get_swagger_ui_html(
         openapi_url="/openapi.json",
         title="AgileFlow Unified API Docs"
     )
 
 
+# --------------------------------------------------
+# REQUEST PROXYING
+# --------------------------------------------------
+
 @app.api_route(
     "/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"]
 )
 async def gateway(request: Request, path: str):
+    """
+    Forward incoming client requests to the appropriate microservice.
+    Return the microservice's response to the client.
+    """
 
+    # Determine which microservice handles this path.
     service_url = get_service_url(request.url.path)
 
     if service_url is None:
+        logger.warning("No service found for path: %s", request.url.path)
+
         return Response(
             content="Service route not found",
             status_code=404
         )
 
+    # Construct the destination URL, preserving the original path.
     target_url = f"{service_url}{request.url.path}"
 
+    # Preserve query parameters, if present.
     if request.url.query:
         target_url += f"?{request.url.query}"
 
+    # Exclude hop-by-hop and host-specific headers.
     excluded_headers = {
         "host",
         "content-length",
@@ -83,15 +147,18 @@ async def gateway(request: Request, path: str):
         "transfer-encoding"
     }
 
+    # Forward the remaining request headers, including Authorization.
     headers = {
         key: value
         for key, value in request.headers.items()
         if key.lower() not in excluded_headers
     }
 
+    # Read the incoming request body.
     body = await request.body()
 
     try:
+        # Send the request to the destination microservice.
         async with httpx.AsyncClient(timeout=30.0) as client:
             backend_response = await client.request(
                 method=request.method,
@@ -100,12 +167,14 @@ async def gateway(request: Request, path: str):
                 content=body
             )
 
+        # Exclude headers that should not be forwarded directly.
         response_headers = {
             key: value
             for key, value in backend_response.headers.items()
             if key.lower() not in excluded_headers
         }
 
+        # Return the backend response without changing its status code.
         return Response(
             content=backend_response.content,
             status_code=backend_response.status_code,
@@ -113,14 +182,24 @@ async def gateway(request: Request, path: str):
         )
 
     except httpx.RequestError:
+        # A RequestError means the Gateway could not communicate
+        # successfully with the destination microservice.
+        logger.exception(
+            "Could not reach microservice at %s",
+            target_url
+        )
+
         return Response(
             content="Microservice is unavailable",
             status_code=502
         )
 
 
-# ---------- UNIFIED OPENAPI ----------
+# --------------------------------------------------
+# UNIFIED OPENAPI SCHEMA
+# --------------------------------------------------
 
+# Each entry maps a service name to its internal Docker URL.
 SERVICE_LIST = [
     ("auth", config.AUTH_SERVICE_URL),
     ("project", config.PROJECT_SERVICE_URL),
@@ -130,33 +209,49 @@ SERVICE_LIST = [
 
 
 def rename_refs(obj, prefix):
-    """Rename component references to avoid schema collisions."""
+    """
+    Prefix component references with the service name.
+
+    This avoids naming conflicts when schemas from multiple
+    microservices are combined into one OpenAPI document.
+    """
 
     if isinstance(obj, dict):
         result = {}
 
         for key, value in obj.items():
+
             if key == "$ref" and isinstance(value, str):
+
+                # Rename references pointing to OpenAPI components.
                 if value.startswith("#/components/"):
                     parts = value.split("/")
+
                     if len(parts) >= 4:
-                       # parts[2] = prefix + "_" + parts[2]
                         parts[3] = prefix + "_" + parts[3]
                         value = "/".join(parts)
 
                 result[key] = value
+
             else:
                 result[key] = rename_refs(value, prefix)
 
         return result
 
     if isinstance(obj, list):
-        return [rename_refs(item, prefix) for item in obj]
+        return [
+            rename_refs(item, prefix)
+            for item in obj
+        ]
 
     return obj
 
 
 def build_unified_openapi():
+    """
+    Fetch the OpenAPI schema from every microservice
+    and combine their paths and components.
+    """
 
     unified = {
         "openapi": "3.1.0",
@@ -169,12 +264,13 @@ def build_unified_openapi():
             "version": "1.0.0"
         },
         "servers": [
-            {"url":"/"}
+            {"url": "/"}
         ],
         "paths": {},
         "components": {}
     }
 
+    # Fetch and merge each microservice's OpenAPI schema.
     for service_name, service_url in SERVICE_LIST:
 
         try:
@@ -182,37 +278,44 @@ def build_unified_openapi():
                 f"{service_url}/openapi.json",
                 timeout=10.0
             )
+
             response.raise_for_status()
             service_schema = response.json()
 
         except httpx.HTTPError:
-            print(f"Could not fetch OpenAPI from {service_name}")
+            logger.exception(
+                "Could not fetch OpenAPI schema from %s",
+                service_name
+            )
             continue
 
-        # Merge endpoint definitions
+        # Merge API paths, excluding individual root and health endpoints.
         for path, methods in service_schema.get("paths", {}).items():
 
-            # Avoid duplicate root/health routes
             if path in ["/", "/health"]:
                 continue
 
             renamed_methods = rename_refs(methods, service_name)
             unified["paths"][path] = renamed_methods
 
-        # Merge component definitions 
+        # Merge component schemas and other reusable OpenAPI components.
         for component_type, components in service_schema.get(
             "components", {}
         ).items():
 
             unified["components"].setdefault(component_type, {})
 
-    # Security schemes must retain their original names
+            # Keep security scheme names unchanged so that
+            # security references remain compatible across services.
             if component_type == "securitySchemes":
-                    unified["components"][component_type].update(components)
-                    continue
+                unified["components"][component_type].update(components)
+                continue
 
-    # Prefix other components to avoid naming conflicts
-            renamed_components = rename_refs(components, service_name)
+            # Prefix other component names to avoid collisions.
+            renamed_components = rename_refs(
+                components,
+                service_name
+            )
 
             for component_name, component_data in renamed_components.items():
                 unified["components"][component_type][
@@ -220,5 +323,3 @@ def build_unified_openapi():
                 ] = component_data
 
     return unified
-
-

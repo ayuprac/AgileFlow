@@ -43,7 +43,9 @@
 #         )
 
 
-from fastapi import FastAPI, HTTPException
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -53,7 +55,16 @@ from app.database import engine
 
 from app.routes import auth, users
 
+import logging
+from app.logging_config import setup_logging
 
+
+# Configure logging
+setup_logging("auth-service")
+logger = logging.getLogger(__name__)
+
+
+# Initialize FastAPI
 app = FastAPI(
     title="AgileFlow - Authentication Service",
     description="""
@@ -68,6 +79,26 @@ app = FastAPI(
     """,
     version="1.0.0"
 )
+
+
+# GLOBAL EXCEPTION HANDLER
+@app.exception_handler(Exception)
+async def global_exception_handler(
+    request: Request,
+    exc: Exception
+):
+    logger.exception(
+        "Unhandled exception: %s %s",
+        request.method,
+        request.url.path
+    )
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal server error"
+        }
+    )
 
 
 # Register authentication routes

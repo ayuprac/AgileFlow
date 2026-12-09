@@ -26,6 +26,9 @@ from app.schemas.task_assignment import TaskAssignment
 from app.schemas.task_status import TaskStatusUpdate    
 from app.dependencies.workflow_permissions import validate_status_permission
 
+import logging 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(tags=["Tasks"])
 
 
