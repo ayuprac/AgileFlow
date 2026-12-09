@@ -57,3 +57,25 @@ jobs:
       - name: Run Task Service tests
         working-directory: services/task-service
         run: pytest tests/ -v
+
+  # Additional jobs for other services 
+
+  validate-docker-compose:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create temporary environment files
+        run: |
+          touch services/auth-service/.env.docker
+          touch services/project-service/.env.docker
+          touch services/sprint-service/.env.docker
+          touch services/task-service/.env.docker
+          touch api-gateway/.env.docker
+
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+
